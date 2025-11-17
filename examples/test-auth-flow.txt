@@ -1,0 +1,4 @@
+TITLE: Complete Authentication Flow Test
+URL: https://the-internet.herokuapp.com/
+TEST: Navigate to the Form Authentication page, enter username "tomsmith" and password "SuperSecretPassword!", click the login button, and verify that the success message "You logged into a secure area!" is displayed on the page.
+

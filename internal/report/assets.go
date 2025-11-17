@@ -465,11 +465,19 @@ body {
     cursor: pointer;
     transition: all 0.2s;
     box-shadow: 0 2px 8px rgba(102, 126, 234, 0.3);
+    display: inline-block;
+    position: relative;
+    z-index: 10;
+    pointer-events: auto;
 }
 
 .toggle-screenshot:hover {
     transform: translateY(-2px);
     box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+}
+
+.toggle-screenshot:active {
+    transform: translateY(0);
 }
 
 .screenshot-label {
@@ -704,23 +712,38 @@ document.addEventListener('DOMContentLoaded', function() {
     stepItems.forEach(item => {
         const screenshot = item.querySelector('.step-screenshot');
         if (screenshot) {
+            // Hide screenshot initially
             screenshot.style.display = 'none';
+            
+            // Create toggle button
             const toggleBtn = document.createElement('button');
             toggleBtn.className = 'toggle-screenshot';
             toggleBtn.textContent = '👁️ Show Screenshot';
-            toggleBtn.onclick = function(e) {
+            toggleBtn.type = 'button'; // Prevent form submission if inside a form
+            toggleBtn.style.cursor = 'pointer';
+            
+            toggleBtn.addEventListener('click', function(e) {
+                e.preventDefault();
                 e.stopPropagation();
-                if (screenshot.style.display === 'none') {
+                if (screenshot.style.display === 'none' || screenshot.style.display === '') {
                     screenshot.style.display = 'block';
                     toggleBtn.textContent = '🙈 Hide Screenshot';
                 } else {
                     screenshot.style.display = 'none';
                     toggleBtn.textContent = '👁️ Show Screenshot';
                 }
-            };
+            });
+            
+            // Find step-info or step-header to append button
             const stepInfo = item.querySelector('.step-info');
+            const stepHeader = item.querySelector('.step-header');
             if (stepInfo) {
                 stepInfo.appendChild(toggleBtn);
+            } else if (stepHeader) {
+                stepHeader.appendChild(toggleBtn);
+            } else {
+                // Fallback: insert before screenshot
+                screenshot.parentNode.insertBefore(toggleBtn, screenshot);
             }
         }
     });
