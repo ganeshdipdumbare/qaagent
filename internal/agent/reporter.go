@@ -36,7 +36,7 @@ func (ra *ReporterAgent) GenerateReport(ctx context.Context, execution *types.Te
 	}
 
 	// Calculate summary
-	reportData.Summary = ra.calculateSummary(execution)
+	reportData.Summary = ra.CalculateSummary(execution)
 
 	// Add metrics if provided
 	if metrics != nil {
@@ -56,8 +56,8 @@ func (ra *ReporterAgent) GenerateReport(ctx context.Context, execution *types.Te
 	return reportPath, nil
 }
 
-// calculateSummary calculates summary statistics
-func (ra *ReporterAgent) calculateSummary(execution *types.TestExecution) types.ReportSummary {
+// CalculateSummary calculates summary statistics
+func (ra *ReporterAgent) CalculateSummary(execution *types.TestExecution) types.ReportSummary {
 	totalSteps := len(execution.Results)
 	passedSteps := 0
 	failedSteps := 0
@@ -83,4 +83,3 @@ func (ra *ReporterAgent) calculateSummary(execution *types.TestExecution) types.
 		TotalDuration: execution.Duration,
 	}
 }
-

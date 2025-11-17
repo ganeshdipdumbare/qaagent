@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"qaagent/internal/agent"
 	"qaagent/internal/browser"
 	"qaagent/internal/config"
@@ -140,6 +142,11 @@ func runTest(ctx context.Context, cfg *config.Config, url, testInstruction, outp
 	accessibilityMetrics, _ := accessibilityChecker.CheckAccessibility(ctx)
 
 	// Step 7: Prepare report data
+	reporterAgent, err := agent.NewReporterAgent(outputDir)
+	if err != nil {
+		return fmt.Errorf("failed to create reporter agent: %w", err)
+	}
+
 	reportData := &types.ReportData{
 		Execution:     *execution,
 		GeneratedAt:   time.Now(),
@@ -147,23 +154,28 @@ func runTest(ctx context.Context, cfg *config.Config, url, testInstruction, outp
 		Accessibility: *accessibilityMetrics,
 	}
 
-	// Step 8: Generate report
-	reporterAgent, err := agent.NewReporterAgent(outputDir)
-	if err != nil {
-		return fmt.Errorf("failed to create reporter agent: %w", err)
+	// Calculate summary
+	reportData.Summary = reporterAgent.CalculateSummary(execution)
+
+	// Step 8: Store report in memory (for API access) and optionally save JSON
+	StoreReport(reportData)
+
+	// Still save JSON file for persistence (but not HTML)
+	timestamp := time.Now().Format("20060102-150405")
+	jsonPath := filepath.Join(outputDir, fmt.Sprintf("test-report-%s-%s.json", execution.ID, timestamp))
+	jsonData, err := json.MarshalIndent(reportData, "", "  ")
+	if err == nil {
+		if err := os.WriteFile(jsonPath, jsonData, 0644); err == nil {
+			slog.Info("Report JSON saved", "path", jsonPath)
+		}
 	}
 
-	reportPath, err := reporterAgent.GenerateReport(ctx, execution, reportData)
-	if err != nil {
-		return fmt.Errorf("failed to generate report: %w", err)
-	}
-
-	slog.Info("Report generated", "path", reportPath)
 	fmt.Printf("\n✓ Test execution completed!\n")
-	fmt.Printf("  Report: %s\n", reportPath)
+	fmt.Printf("  Report ID: %s\n", execution.ID)
 	fmt.Printf("  Status: %s\n", getStatus(execution.Success))
 	fmt.Printf("  Steps: %d passed, %d failed\n",
 		countPassed(execution), countFailed(execution))
+	fmt.Printf("\n💡 View reports at: http://localhost:8080/api/reports\n")
 
 	return nil
 }

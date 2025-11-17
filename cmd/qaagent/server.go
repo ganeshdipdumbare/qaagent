@@ -2,15 +2,80 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"qaagent/internal/config"
+	"qaagent/pkg/types"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 )
+
+// In-memory report storage (instead of XML/HTML files)
+var (
+	reportStore = make(map[string]*types.ReportData)
+	reportMutex sync.RWMutex
+)
+
+// ReportSummary represents a summary for the reports list
+type ReportSummary struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	GeneratedAt time.Time `json:"generatedAt"`
+	Success     bool      `json:"success"`
+	TotalSteps  int       `json:"totalSteps"`
+	PassedSteps int       `json:"passedSteps"`
+	FailedSteps int       `json:"failedSteps"`
+	Duration    int64     `json:"duration"` // milliseconds
+}
+
+// StoreReport stores a report in memory
+func StoreReport(data *types.ReportData) {
+	reportMutex.Lock()
+	defer reportMutex.Unlock()
+	reportStore[data.Execution.ID] = data
+}
+
+// GetReport retrieves a report by ID
+func GetReport(id string) (*types.ReportData, bool) {
+	reportMutex.RLock()
+	defer reportMutex.RUnlock()
+	report, exists := reportStore[id]
+	return report, exists
+}
+
+// ListReports returns summaries of all reports
+func ListReports() []ReportSummary {
+	reportMutex.RLock()
+	defer reportMutex.RUnlock()
+
+	summaries := make([]ReportSummary, 0, len(reportStore))
+	for _, report := range reportStore {
+		summary := ReportSummary{
+			ID:          report.Execution.ID,
+			Name:        report.Execution.TestPlan.Name,
+			GeneratedAt: report.GeneratedAt,
+			Success:     report.Execution.Success,
+			TotalSteps:  report.Summary.TotalSteps,
+			PassedSteps: report.Summary.PassedSteps,
+			FailedSteps: report.Summary.FailedSteps,
+			Duration:    report.Summary.TotalDuration.Milliseconds(),
+		}
+		summaries = append(summaries, summary)
+	}
+
+	// Sort by generated time (newest first)
+	sort.Slice(summaries, func(i, j int) bool {
+		return summaries[i].GeneratedAt.After(summaries[j].GeneratedAt)
+	})
+
+	return summaries
+}
 
 // startWebServer starts a web server to view reports
 func startWebServer(reportsDir string, port int) {
@@ -22,10 +87,77 @@ func startWebServer(reportsDir string, port int) {
 		os.Exit(1)
 	}
 
-	// Serve static files (CSS, JS)
+	// Load existing JSON reports into memory
+	loadExistingReports(reportsDir)
+
+	// CORS middleware
+	corsMiddleware := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			if r.Method == "OPTIONS" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			next(w, r)
+		}
+	}
+
+	// API: List all reports (automatically reloads from disk on each request)
+	http.HandleFunc("/api/reports", corsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		// Reload reports from disk to pick up new ones
+		loadExistingReports(reportsDir)
+
+		reports := ListReports()
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(reports); err != nil {
+			slog.Error("Failed to encode reports", "error", err)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+		}
+	}))
+
+	// API: Get specific report (reloads from disk if not found in memory)
+	http.HandleFunc("/api/reports/", corsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		id := strings.TrimPrefix(r.URL.Path, "/api/reports/")
+		if id == "" {
+			http.Error(w, "Report ID required", http.StatusBadRequest)
+			return
+		}
+
+		report, exists := GetReport(id)
+		if !exists {
+			// Try reloading from disk in case it's a new report
+			loadExistingReports(reportsDir)
+			report, exists = GetReport(id)
+		}
+
+		if !exists {
+			http.Error(w, "Report not found", http.StatusNotFound)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(report); err != nil {
+			slog.Error("Failed to encode report", "error", err)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+		}
+	}))
+
+	// Serve static files (CSS, JS) for backward compatibility
 	http.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(reportsDir, "assets")))))
 
-	// List reports endpoint
+	// Legacy HTML endpoint (for backward compatibility)
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			// Try to serve the requested file
@@ -153,6 +285,53 @@ func startWebServer(reportsDir string, port int) {
 	}
 }
 
+// loadExistingReports loads existing JSON reports from disk into memory
+// It's safe to call multiple times - it will update existing reports and add new ones
+func loadExistingReports(reportsDir string) {
+	files, err := os.ReadDir(reportsDir)
+	if err != nil {
+		slog.Warn("Failed to read reports directory", "error", err)
+		return
+	}
+
+	loaded := 0
+	updated := 0
+	for _, file := range files {
+		if file.IsDir() || !strings.HasSuffix(file.Name(), ".json") {
+			continue
+		}
+
+		filePath := filepath.Join(reportsDir, file.Name())
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			slog.Warn("Failed to read report file", "file", file.Name(), "error", err)
+			continue
+		}
+
+		var report types.ReportData
+		if err := json.Unmarshal(data, &report); err != nil {
+			slog.Warn("Failed to parse report file", "file", file.Name(), "error", err)
+			continue
+		}
+
+		// Check if report already exists
+		reportMutex.RLock()
+		_, exists := reportStore[report.Execution.ID]
+		reportMutex.RUnlock()
+
+		StoreReport(&report)
+		if exists {
+			updated++
+		} else {
+			loaded++
+		}
+	}
+
+	if loaded > 0 || updated > 0 {
+		slog.Debug("Reloaded reports", "new", loaded, "updated", updated)
+	}
+}
+
 // runTestFromFile runs a test from a natural language test file
 func runTestFromFile(ctx context.Context, cfg *config.Config, testFilePath, outputDir string) error {
 	// Read test file
@@ -201,4 +380,3 @@ func runTestFromFile(ctx context.Context, cfg *config.Config, testFilePath, outp
 	// Run the test
 	return runTest(ctx, cfg, url, strings.TrimSpace(testInstruction.String()), outputDir)
 }
-
