@@ -1,0 +1,4 @@
+TITLE: Checkboxes Test
+URL: https://the-internet.herokuapp.com/
+TEST: Click on 'Checkboxes' link, check the first checkbox and verify it is checked, then uncheck it and verify it is unchecked
+

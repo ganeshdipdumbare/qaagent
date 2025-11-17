@@ -1,0 +1,4 @@
+TITLE: Form Authentication Test
+URL: https://the-internet.herokuapp.com/
+TEST: Click on the 'Form Authentication' link and verify the login form appears with username and password fields
+
